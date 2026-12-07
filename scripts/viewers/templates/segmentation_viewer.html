@@ -1,0 +1,929 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MRA component MIP</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            color: #ecf0f4;
+            background: #111820;
+            font: 16px/1.5 system-ui, sans-serif;
+            --muted: #aebbc9;
+            --border: #344455;
+            --accent: #8dd8dd;
+        }
+        body { margin: 0; }
+        main { max-width: 1420px; margin: 0 auto; padding: 24px clamp(14px, 4vw, 52px); }
+        header { margin-bottom: 16px; }
+        h1 { margin: 0; font-size: clamp(24px, 4vw, 34px); line-height: 1.2; }
+        h2 { margin: 0 0 10px; font-size: 16px; }
+        p { margin: 0; }
+        .muted { color: var(--muted); font-size: 14px; }
+        .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 244px; gap: 16px; }
+        .viewport {
+            position: relative;
+            height: clamp(370px, 73vh, 920px);
+            overflow: hidden;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            background: #090d12;
+        }
+        canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+        canvas:active { cursor: grabbing; }
+        .join-markers { position: absolute; inset: 0; pointer-events: none; color: #ffc479; }
+        .join-markers[data-accepted="true"] { color: #99e4ea; }
+        .join-endpoint, .join-line { position: absolute; }
+        .join-endpoint {
+            transform: translate(-50%, -50%); color: #090d12; background: #ffc479;
+            border: 1px solid #090d12; border-radius: 50%; width: 18px; line-height: 18px;
+            text-align: center; font-size: 12px; font-weight: 700;
+        }
+        .join-markers[data-accepted="true"] .join-endpoint { background: #99e4ea; }
+        .join-line { border-top: 2px dashed currentColor; transform-origin: left center; }
+        .join-bridge-voxel {
+            position: absolute; width: 6px; height: 6px; background: #ffa5f8; border-radius: 1px;
+            transform: translate(-50%, -50%); box-shadow: 0 0 0 1px #090d12;
+        }
+        .contact-markers { position: absolute; inset: 0; pointer-events: none; }
+        .contact-dot {
+            display: inline-block; width: 9px; height: 9px; box-sizing: border-box;
+            background: #c5f68d; border: 1px solid #090d12; border-radius: 50%;
+        }
+        .contact-dot[data-side="last"] { background: #b9c3ff; border-radius: 1px; }
+        .contact-dot[hidden] { display: none; }
+        .contact-markers .contact-dot {
+            position: absolute; transform: translate(-50%, -50%); box-shadow: 0 0 0 1px #ecf0f4;
+        }
+        .contact-markers .contact-dot[data-selected="true"] { width: 13px; height: 13px; box-shadow: 0 0 0 2px #ecf0f4; }
+        .contact-legend { display: flex; flex-wrap: wrap; gap: 0 12px; }
+        :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+        canvas:focus-visible { outline-offset: -4px; }
+        .status {
+            position: absolute;
+            inset: 0;
+            align-content: center;
+            padding: 20px;
+            text-align: center;
+            pointer-events: none;
+        }
+        .controls { align-self: start; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: #19232e; }
+        fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+        section + section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+        .control + .control { margin-top: 10px; }
+        label, button, select { font: inherit; font-size: 14px; }
+        select, button {
+            box-sizing: border-box;
+            width: 100%;
+            min-height: 36px;
+            padding: 4px 8px;
+            color: inherit;
+            background: #222e3a;
+            border: 1px solid #45576a;
+            border-radius: 6px;
+        }
+        select { margin-top: 4px; }
+        button:enabled { cursor: pointer; }
+        button:enabled:hover, select:enabled:hover { border-color: var(--accent); }
+        :disabled { opacity: .6; }
+        .axes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 4px 0 8px; }
+        .range-label { display: flex; justify-content: space-between; gap: 8px; }
+        output { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+        input[type="range"] { display: block; width: 100%; margin: 4px 0 0; accent-color: var(--accent); }
+        .help { margin-top: 8px; }
+        @media (max-width: 720px) {
+            .workspace { grid-template-columns: minmax(0, 1fr); }
+            .viewport { height: clamp(300px, 58vh, 580px); }
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <header>
+            <h1 id="title">MRA component MIP</h1>
+            <p class="muted" id="details"></p>
+        </header>
+        <div class="workspace">
+            <div>
+                <div class="viewport">
+                    <canvas id="view" tabindex="0" aria-label="Rotatable MRA maximum-intensity projection with component colors" aria-describedby="view-help"></canvas>
+                    <div class="contact-markers" id="contact-markers" aria-hidden="true" hidden></div>
+                    <div class="join-markers" id="join-markers" aria-hidden="true" hidden>
+                        <span class="join-line" id="join-line"></span>
+                        <div id="join-bridge"></div>
+                        <span class="join-endpoint" id="join-a">A</span>
+                        <span class="join-endpoint" id="join-b">B</span>
+                    </div>
+                    <p id="status" class="status" role="status">Loading MRA and components…</p>
+                </div>
+                <p id="view-help" class="muted help">Drag to rotate. Scroll to zoom. Shift-drag to pan. With the view focused, use the arrow keys to rotate and + or − to zoom.</p>
+                <p class="muted">The view uses array axes and voxel units.</p>
+            </div>
+            <aside class="controls" aria-label="Display controls">
+                <fieldset id="controls" disabled>
+                    <section aria-labelledby="components-heading">
+                        <h2 id="components-heading">Components</h2>
+                        <div class="control">
+                            <label for="display-mode">Display</label>
+                            <select id="display-mode">
+                                <option value="1">Components on MRA</option>
+                                <option value="2">Components only</option>
+                                <option value="0">MRA only</option>
+                            </select>
+                        </div>
+                        <div class="control" id="vesselness-control" hidden>
+                            <label for="vesselness-filter">Group vesselness</label>
+                            <select id="vesselness-filter">
+                                <option value="1">Passing groups</option>
+                                <option value="2">Below cutoff</option>
+                                <option value="0">All groups</option>
+                            </select>
+                            <p class="muted help" id="vesselness-summary"></p>
+                        </div>
+                        <div class="control" id="color-by-control" hidden>
+                            <label for="color-by">Color by</label>
+                            <select id="color-by">
+                                <option value="0">Subcomponent</option>
+                                <option value="1">Concatenated group</option>
+                            </select>
+                        </div>
+                        <div class="control">
+                            <label for="component">Visible components</label>
+                            <select id="component"><option value="0">All components</option></select>
+                            <p class="muted help" id="vesselness-selected" aria-live="polite" hidden></p>
+                        </div>
+                        <div class="control" id="branch-additions-control" hidden>
+                            <label for="branch-additions" id="branch-additions-label">Branch additions</label>
+                            <select id="branch-additions">
+                                <option value="1">Highlight in magenta</option>
+                                <option value="3">Additions only</option>
+                                <option value="2">Baseline only</option>
+                                <option value="0">Color by component</option>
+                            </select>
+                        </div>
+                    </section>
+                    <section aria-labelledby="contacts-heading" id="boundary-review" hidden>
+                        <h2 id="contacts-heading">Slice contacts</h2>
+                        <p class="muted contact-legend" id="contact-legend"></p>
+                        <div class="control help" id="contact-control" hidden>
+                            <label for="contact-selection">Contact markers</label>
+                            <select id="contact-selection">
+                                <option value="all">All contacts</option>
+                                <option value="none">Hide markers</option>
+                            </select>
+                        </div>
+                        <div class="control" id="contact-details" hidden>
+                            <p class="muted" id="contact-description" aria-live="polite"></p>
+                            <button class="help" type="button" id="focus-contact">Center on contact</button>
+                        </div>
+                    </section>
+                    <section aria-labelledby="joins-heading" id="join-review" hidden>
+                        <h2 id="joins-heading">Join review</h2>
+                        <div class="control">
+                            <label for="join-selection">Join candidate</label>
+                            <select id="join-selection"><option value="">Select a candidate</option></select>
+                        </div>
+                        <div class="control" id="join-details" hidden>
+                            <p class="muted" id="join-description" aria-live="polite"></p>
+                            <p class="muted help" id="join-coordinates"></p>
+                            <p class="muted help" id="join-bridge-description" hidden></p>
+                            <button class="help" type="button" id="focus-join">Center on endpoints</button>
+                        </div>
+                    </section>
+                    <section aria-labelledby="view-heading">
+                        <h2 id="view-heading">View</h2>
+                        <p id="axes-label" class="muted">Look along axis</p>
+                        <div class="axes" role="group" aria-labelledby="axes-label">
+                            <button type="button" id="axis-x">X</button>
+                            <button type="button" id="axis-y">Y</button>
+                            <button type="button" id="axis-slice">Slice</button>
+                        </div>
+                        <button type="button" id="reset">Reset view</button>
+                        <div class="control help">
+                            <div class="range-label">
+                                <label for="depth">Slice depth</label>
+                                <output for="depth" id="depth-value"></output>
+                            </div>
+                            <input type="range" id="depth" min="0.5" max="8" step="0.25" value="3">
+                        </div>
+                    </section>
+                    <section aria-labelledby="intensity-heading">
+                        <h2 id="intensity-heading">MRA intensity</h2>
+                        <div class="control">
+                            <div class="range-label">
+                                <label for="black">Black level</label>
+                                <output for="black" id="black-value"></output>
+                            </div>
+                            <input type="range" id="black" min="0" max="99" value="17">
+                        </div>
+                        <div class="control">
+                            <div class="range-label">
+                                <label for="white">White level</label>
+                                <output for="white" id="white-value"></output>
+                            </div>
+                            <input type="range" id="white" min="1" max="100" value="76">
+                        </div>
+                    </section>
+                </fieldset>
+            </aside>
+        </div>
+    </main>
+    <script type="application/json" id="metadata">@@METADATA@@</script>
+    <script type="application/octet-stream" id="volume-data">@@VOLUME_DATA@@</script>
+    <script type="application/octet-stream" id="label-data">@@LABEL_DATA@@</script>
+    <script type="application/octet-stream" id="extension-data">@@EXTENSION_DATA@@</script>
+    <script>
+        "use strict";
+
+        const byId = (id) => document.getElementById(id);
+        const canvas = byId("view");
+        const status = byId("status");
+        const controls = byId("controls");
+        const displayMode = byId("display-mode");
+        const vesselnessFilter = byId("vesselness-filter");
+        const component = byId("component");
+        const additions = byId("branch-additions");
+        const colorBy = byId("color-by");
+        const joinSelection = byId("join-selection");
+        const contactSelection = byId("contact-selection");
+        const depth = byId("depth");
+        const black = byId("black");
+        const white = byId("white");
+        const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+        const initialView = { yaw: -0.22, pitch: 0.12, zoom: 1, panX: 0, panY: 0 };
+        const view = { ...initialView };
+
+        const vertexSource = `#version 300 es
+            void main() {
+                vec2 corners[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+                gl_Position = vec4(corners[gl_VertexID], 0.0, 1.0);
+            }`;
+
+        const fragmentSource = `#version 300 es
+            precision highp float;
+            precision highp int;
+            precision highp sampler3D;
+            precision highp usampler3D;
+
+            uniform sampler3D uVolume;
+            uniform usampler3D uLabels;
+            uniform usampler3D uExtensions;
+            uniform highp usampler2D uGroups;
+            uniform vec3 uHalfSize, uDirection, uRight, uUp;
+            uniform vec2 uScreen, uSpan, uPan, uWindow;
+            uniform float uStep;
+            uniform int uMode, uAdditions, uGroupCount, uColorByGroup, uVesselnessFilter;
+            uniform uint uSelected, uAdditionMask;
+            out vec4 color;
+
+            vec3 componentColor(uint id) {
+                const vec3 palette[10] = vec3[10](
+                    vec3(0.25, 0.88, 0.78), vec3(1.0, 0.66, 0.21), vec3(0.66, 0.62, 1.0),
+                    vec3(0.98, 0.45, 0.66), vec3(0.67, 0.86, 0.35), vec3(0.35, 0.7, 1.0),
+                    vec3(1.0, 0.49, 0.32), vec3(0.83, 0.53, 0.98), vec3(0.97, 0.86, 0.34),
+                    vec3(0.29, 0.79, 0.48)
+                );
+                if (id <= 10u) return palette[int(id) - 1];
+                float hue = float((id * 137u) % 359u) / 359.0;
+                vec3 rgb = clamp(abs(fract(hue + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+                return mix(vec3(0.35), vec3(0.98), rgb);
+            }
+
+            uvec2 groupInfoFor(uint id) {
+                int width = textureSize(uGroups, 0).x;
+                int low = 0, high = uGroupCount - 1;
+                while (low <= high) {
+                    int index = low + (high - low) / 2;
+                    uvec3 item = texelFetch(uGroups, ivec2(index % width, index / width), 0).rgb;
+                    if (item.x == id) return item.yz;
+                    if (item.x < id) low = index + 1;
+                    else high = index - 1;
+                }
+                return uvec2(id, 0u);
+            }
+
+            void main() {
+                vec3 background = vec3(9.0, 13.0, 18.0) / 255.0;
+                vec2 position = (2.0 * gl_FragCoord.xy / uScreen - 1.0) * uSpan - uPan;
+                vec3 origin = position.x * uRight + position.y * uUp - 2.0 * uDirection;
+
+                // Intersect the orthographic viewing ray with the voxel box.
+                vec3 signs = mix(vec3(-1.0), vec3(1.0), step(vec3(0.0), uDirection));
+                vec3 direction = signs * max(abs(uDirection), vec3(0.000001));
+                vec3 hitA = (-uHalfSize - origin) / direction;
+                vec3 hitB = (uHalfSize - origin) / direction;
+                vec3 nearHit = min(hitA, hitB);
+                vec3 farHit = max(hitA, hitB);
+                float start = max(max(nearHit.x, nearHit.y), nearHit.z);
+                float end = min(min(farHit.x, farHit.y), farHit.z);
+                if (end <= start) {
+                    color = vec4(background, 1.0);
+                    return;
+                }
+
+                int samples = max(1, int(ceil((end - start) / uStep)));
+                vec3 stepSize = (end - start) / float(samples) * uDirection / (2.0 * uHalfSize);
+                vec3 point = (origin + start * uDirection) / (2.0 * uHalfSize) + 0.5 + 0.5 * stepSize;
+                ivec3 size = textureSize(uLabels, 0);
+                float brightest = 0.0;
+                float brightestLabel = -1.0;
+                uint winningLabel = 0u;
+                uint lastLabel = 0u;
+                uvec2 lastGroupInfo = uvec2(0u);
+                bool needsGroup = (uColorByGroup != 0 && uSelected != 0u) || uVesselnessFilter != 0;
+                bool highlighted = false;
+                bool labelsDone = uMode == 0;
+                for (int i = 0; i < samples; ++i) {
+                    if (uMode != 2 && brightest < uWindow.y) {
+                        brightest = max(brightest, texture(uVolume, point).r);
+                    }
+                    if (!labelsDone) {
+                        ivec3 index = clamp(ivec3(point * vec3(size)), ivec3(0), size - 1);
+                        uint id = texelFetch(uLabels, index, 0).r;
+                        if (needsGroup && id != 0u && id != lastLabel) {
+                            lastLabel = id;
+                            lastGroupInfo = groupInfoFor(id);
+                        }
+                        uint filterId = uColorByGroup != 0 && uSelected != 0u ? lastGroupInfo.x : id;
+                        bool shown = uVesselnessFilter == 0 || ((uVesselnessFilter == 1) == (lastGroupInfo.y != 0u));
+                        if (shown && id != 0u && (uSelected == 0u || filterId == uSelected)) {
+                            bool added = uAdditions != 0 && (texelFetch(uExtensions, index, 0).r & uAdditionMask) != 0u;
+                            if (added && (uAdditions == 1 || uAdditions == 3)) {
+                                highlighted = true;
+                                labelsDone = true;
+                            } else if (uAdditions != 3 && !added && brightestLabel < 1.0) {
+                                float peak = texelFetch(uVolume, index, 0).r;
+                                if (peak > brightestLabel) {
+                                    brightestLabel = peak;
+                                    winningLabel = id;
+                                }
+                                labelsDone = uAdditions != 1 && brightestLabel == 1.0;
+                            }
+                        }
+                    }
+                    if ((uMode == 2 || brightest >= uWindow.y) && labelsDone) break;
+                    point += stepSize;
+                }
+
+                float level = clamp((brightest - uWindow.x) / (uWindow.y - uWindow.x), 0.0, 1.0);
+                vec3 shade = mix(background, vec3(1.0), pow(level, 1.3));
+                if (highlighted || winningLabel != 0u) {
+                    uint colorId = uColorByGroup != 0 && winningLabel != 0u ? groupInfoFor(winningLabel).x : winningLabel;
+                    vec3 tint = highlighted ? vec3(1.0, 0.22, 0.69) : componentColor(colorId);
+                    shade = uMode == 2 ? tint : shade * 0.11 + tint * 0.89;
+                }
+                color = vec4(shade, 1.0);
+            }`;
+
+        function makeProgram(gl) {
+            const program = gl.createProgram();
+            for (const [type, source] of [[gl.VERTEX_SHADER, vertexSource], [gl.FRAGMENT_SHADER, fragmentSource]]) {
+                const shader = gl.createShader(type);
+                gl.shaderSource(shader, source);
+                gl.compileShader(shader);
+                if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+                gl.attachShader(program, shader);
+                gl.deleteShader(shader);
+            }
+            gl.linkProgram(program);
+            if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+            return program;
+        }
+
+        async function unpack(id, expectedBytes) {
+            const element = byId(id);
+            const encoded = element.textContent.trim();
+            element.remove();
+            let bytes;
+            if (typeof Uint8Array.fromBase64 === "function") {
+                bytes = Uint8Array.fromBase64(encoded);
+            } else {
+                const binary = atob(encoded);
+                bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+            }
+            const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+            const buffer = await new Response(stream).arrayBuffer();
+            if (buffer.byteLength !== expectedBytes) throw new Error("The embedded volume has an unexpected size.");
+            return buffer;
+        }
+
+        function uploadTexture(gl, unit, size, internalFormat, format, type, voxels, filter) {
+            const target = gl.TEXTURE_3D;
+            gl.activeTexture(gl.TEXTURE0 + unit);
+            gl.bindTexture(target, gl.createTexture());
+            gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+            gl.texImage3D(target, 0, internalFormat, ...size, 0, format, type, voxels);
+            gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, filter);
+            gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, filter);
+            for (const axis of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) {
+                gl.texParameteri(target, axis, gl.CLAMP_TO_EDGE);
+            }
+            if (gl.getError() !== gl.NO_ERROR) throw new Error("The graphics device could not load the 3D texture.");
+        }
+
+        function uploadGroups(gl, regions, groupScores) {
+            const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+            const width = Math.min(maxSize, Math.max(1, regions.length));
+            const height = Math.max(1, Math.ceil(regions.length / width));
+            if (height > maxSize) throw new Error("The graphics device could not fit the subcomponent groups.");
+            const values = new Uint32Array(width * height * 4);
+            regions.forEach(({ id, group }, index) => {
+                values[4 * index] = id;
+                values[4 * index + 1] = group;
+                values[4 * index + 2] = groupScores.get(group)?.passed ? 1 : 0;
+            });
+            gl.activeTexture(gl.TEXTURE3);
+            gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, width, height, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, values);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            if (gl.getError() !== gl.NO_ERROR) throw new Error("The graphics device could not load the subcomponent groups.");
+        }
+
+        function showError(message) {
+            status.textContent = message;
+            status.hidden = false;
+            controls.disabled = true;
+        }
+
+        async function start() {
+            const metadata = JSON.parse(byId("metadata").textContent);
+            const [slices, height, width] = metadata.shape;
+            const size = [width, height, slices];
+            const count = width * height * slices;
+            const totalLabeled = metadata.components.reduce((total, [, voxels]) => total + voxels, 0);
+            const directionReview = metadata.directionReview;
+            const regions = (directionReview?.subcomponents ?? []).slice().sort((left, right) => left.id - right.id);
+            const joins = directionReview?.joins ?? [];
+            const boundaryContacts = directionReview?.boundary_contacts;
+            const contactMarkers = byId("contact-markers");
+            const contactDots = [];
+            const vesselness = directionReview?.group_vesselness;
+            const groupScores = new Map((vesselness?.groups ?? []).map((row) => [row.id, row]));
+            const scoreText = (value) => value.toPrecision(4);
+            const groups = new Map();
+            const regionGroups = new Map(regions.map(({ id, group }) => [id, group]));
+            for (const { group, voxels } of regions) groups.set(group, (groups.get(group) ?? 0) + voxels);
+            byId("title").textContent = document.title = `Case ${metadata.caseId} · MRA component MIP`;
+            byId("details").textContent = `${metadata.components.length.toLocaleString()} components · ${totalLabeled.toLocaleString()} labeled voxels · ${slices} × ${height} × ${width} voxels`;
+            if (metadata.extensionCount) {
+                byId("details").textContent += ` · ${metadata.extensionCount.toLocaleString()} additions`;
+                byId("branch-additions-control").hidden = false;
+            }
+            if (metadata.growthComparison) {
+                const comparison = metadata.growthComparison;
+                byId("title").textContent = document.title = `Case ${metadata.caseId} · Hessian-guided growth`;
+                byId("details").textContent = `Hessian ≥ ${comparison.seedScore.toFixed(2)} to seed, ≥ ${comparison.growthScore.toFixed(2)} to grow`
+                    + ` · ${comparison.seedVoxels.toLocaleString()} seed voxels`;
+                byId("branch-additions-label").textContent = "Growth gates";
+                additions.querySelector('option[value="1"]').text = "Highlight relaxed additions";
+                additions.querySelector('option[value="2"]').text = "Baseline gates only";
+                additions.querySelector('option[value="3"]').text = "Relaxed additions only";
+                additions.querySelector('option[value="0"]').text = "Relaxed gates by component";
+                additions.value = "0";
+                const comparisonSummary = document.createElement("p");
+                comparisonSummary.className = "muted";
+                comparisonSummary.textContent = `Baseline gates: ${comparison.baselineVoxels.toLocaleString()} voxels, ${comparison.baselineComponents.toLocaleString()} regions`
+                    + ` · Relaxed gates: ${totalLabeled.toLocaleString()} voxels, ${metadata.components.length.toLocaleString()} regions`;
+                byId("details").after(comparisonSummary);
+                document.querySelector('label[for="component"]').textContent = "Relaxed-run components";
+            }
+            function setComponentOptions(groupMode, selected) {
+                const noun = groupMode ? "group" : "subcomponent";
+                const entries = groupMode ? [...groups].sort(([left], [right]) => left - right)
+                    : regions.map(({ id, voxels }) => [id, voxels]);
+                document.querySelector('label[for="component"]').textContent = `Visible ${noun}s`;
+                component.replaceChildren(new Option(`All ${noun}s`, 0));
+                for (const [id, voxels] of entries) {
+                    const score = groupScores.get(groupMode ? id : regionGroups.get(id));
+                    if (vesselness && vesselnessFilter.value !== "0"
+                        && score.passed !== (vesselnessFilter.value === "1")) continue;
+                    component.add(new Option(`#${id} · ${voxels.toLocaleString()} voxels`, id));
+                }
+                component.value = selected ?? 0;
+                if (component.value === "") component.value = "0";
+            }
+            function updateGroupScore() {
+                const selected = Number(component.value);
+                const group = colorBy.value === "1" ? selected : regionGroups.get(selected);
+                const row = groupScores.get(group);
+                const readout = byId("vesselness-selected");
+                readout.hidden = !row;
+                if (row) {
+                    const state = row.passed ? "Pass" : "Below cutoff";
+                    readout.textContent = `Group #${group} · score ${scoreText(row.score)} · ${state}`;
+                    readout.title = `Score ${row.score}, cutoff ${vesselness.cutoff}`;
+                } else {
+                    readout.textContent = "";
+                    readout.removeAttribute("title");
+                }
+            }
+            if (directionReview) {
+                byId("title").textContent = document.title = `Case ${metadata.caseId} · Direction-aligned vessel review`;
+                byId("details").textContent = `${regions.length.toLocaleString()} subcomponents · ${groups.size.toLocaleString()} groups · ${totalLabeled.toLocaleString()} labeled voxels`;
+                if (directionReview.subtitle) {
+                    const subtitle = document.createElement("p");
+                    subtitle.className = "muted";
+                    subtitle.textContent = directionReview.subtitle;
+                    byId("details").after(subtitle);
+                }
+                byId("color-by-control").hidden = false;
+                if (vesselness) {
+                    const passed = vesselness.groups.filter((row) => row.passed).length;
+                    const below = groupScores.size - passed;
+                    byId("title").textContent = document.title = `Case ${metadata.caseId} · Group vesselness review`;
+                    byId("vesselness-control").hidden = false;
+                    byId("vesselness-summary").textContent =
+                        `${passed} passed · ${below} below ${scoreText(vesselness.cutoff)}`;
+                    if (vesselness.subtitle) {
+                        const description = document.createElement("p");
+                        description.className = "muted help";
+                        description.textContent = vesselness.subtitle;
+                        byId("vesselness-summary").after(description);
+                    }
+                    colorBy.value = "1";
+                }
+                if (boundaryContacts) {
+                    byId("title").textContent = document.title = `Case ${metadata.caseId} · Slice-connected vessels`;
+                    byId("boundary-review").hidden = false;
+                    colorBy.value = "1";
+                    if (metadata.extensionCount) {
+                        byId("branch-additions-label").textContent = "Join bridges";
+                        additions.querySelector('option[value="1"]').text = "Highlight bridge voxels";
+                        additions.querySelector('option[value="2"]').text = "Hide bridge voxels";
+                        additions.querySelector('option[value="3"]').text = "Bridge voxels only";
+                        additions.querySelector('option[value="0"]').text = "No highlighting";
+                        additions.value = "0";
+                    }
+                    const legend = byId("contact-legend");
+                    for (const [side, label] of [["first", "First slice"], ["last", "Last slice"]]) {
+                        const entry = document.createElement("span");
+                        const dot = document.createElement("span");
+                        dot.className = "contact-dot";
+                        dot.dataset.side = side;
+                        dot.setAttribute("aria-hidden", "true");
+                        entry.append(dot, ` ${label} (${boundaryContacts.filter((contact) => contact.side === side).length})`);
+                        legend.append(entry);
+                    }
+                    byId("contact-control").hidden = boundaryContacts.length === 0;
+                    contactMarkers.hidden = boundaryContacts.length === 0;
+                    for (const [index, contact] of boundaryContacts.entries()) {
+                        const dot = document.createElement("span");
+                        dot.className = "contact-dot";
+                        dot.dataset.side = contact.side;
+                        contactDots.push(dot);
+                        contactMarkers.append(dot);
+                        const side = contact.side === "first" ? "First" : "Last";
+                        const [slice, y, x] = contact.coordinate_slice_y_x;
+                        contactSelection.add(new Option(`${side} · #${contact.group} · (${slice}, ${y}, ${x})`, index));
+                    }
+                }
+                setComponentOptions(colorBy.value === "1", 0);
+                if (joins.length) {
+                    byId("join-review").hidden = false;
+                    for (const [index, join] of joins.entries()) {
+                        const status = join.status === "accepted" ? "Joined" : "Review";
+                        const label = join.label ?? `#${join.from} to #${join.to}`;
+                        joinSelection.add(new Option(`${status} · ${label}`, index));
+                    }
+                }
+            } else {
+                for (const [id, voxels] of metadata.components) {
+                    component.add(new Option(`#${id} · ${voxels.toLocaleString()} voxels`, id));
+                }
+            }
+            const hasAdditions = metadata.extensionCount || metadata.endpointGrowthCount;
+            if (metadata.endpointGrowthCount) {
+                byId("details").textContent += ` · ${metadata.endpointGrowthCount.toLocaleString()} endpoint growth voxels`;
+                byId("branch-additions-label").textContent = "Vessel additions";
+                byId("branch-additions-control").hidden = false;
+                if (!metadata.extensionCount) {
+                    additions.replaceChildren(new Option("Color by component", "0"));
+                }
+                // Bit 2 selects endpoint growth while the lower bits keep the existing display mode.
+                additions.add(new Option("Highlight endpoint additions", "5"));
+                additions.add(new Option("Endpoint additions only", "7"));
+                additions.add(new Option("Before endpoint growth", "6"));
+                additions.value = "5";
+            }
+            if (!metadata.components.length) displayMode.value = "0";
+
+            const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, depth: false });
+            if (!gl) throw new Error("This preview requires a browser with WebGL 2 enabled.");
+            if (typeof DecompressionStream !== "function") throw new Error("Open this file in a current browser to decompress the embedded volumes.");
+            if (Math.max(...size) > gl.getParameter(gl.MAX_3D_TEXTURE_SIZE)) {
+                throw new Error("The graphics device cannot fit the full MRA volume in a 3D texture.");
+            }
+            canvas.addEventListener("webglcontextlost", () => showError("The graphics context was lost. Reload the preview to try again."));
+
+            const program = makeProgram(gl);
+            gl.useProgram(program);
+            const intensities = new Uint8Array(await unpack("volume-data", count));
+            uploadTexture(gl, 0, size, gl.R8, gl.RED, gl.UNSIGNED_BYTE, intensities, gl.LINEAR);
+            const types = {
+                1: [gl.R8UI, gl.UNSIGNED_BYTE, Uint8Array],
+                2: [gl.R16UI, gl.UNSIGNED_SHORT, Uint16Array],
+                4: [gl.R32UI, gl.UNSIGNED_INT, Uint32Array],
+            };
+            const [labelFormat, labelType, LabelArray] = types[metadata.labelBytes];
+            const labels = new LabelArray(await unpack("label-data", count * metadata.labelBytes));
+            uploadTexture(gl, 1, size, labelFormat, gl.RED_INTEGER, labelType, labels, gl.NEAREST);
+            if (hasAdditions) {
+                const extensions = new Uint8Array(await unpack("extension-data", count));
+                uploadTexture(gl, 2, size, gl.R8UI, gl.RED_INTEGER, gl.UNSIGNED_BYTE, extensions, gl.NEAREST);
+            } else {
+                byId("extension-data").remove();
+                uploadTexture(gl, 2, [1, 1, 1], gl.R8UI, gl.RED_INTEGER, gl.UNSIGNED_BYTE, new Uint8Array(1), gl.NEAREST);
+            }
+            uploadGroups(gl, regions, groupScores);
+            const uniform = (name) => gl.getUniformLocation(program, "u" + name);
+            gl.uniform1i(uniform("Volume"), 0);
+            gl.uniform1i(uniform("Labels"), 1);
+            gl.uniform1i(uniform("Extensions"), 2);
+            gl.uniform1i(uniform("Groups"), 3);
+            gl.uniform1i(uniform("GroupCount"), regions.length);
+            const uniforms = Object.fromEntries(
+                ["HalfSize", "Direction", "Right", "Up", "Screen", "Span", "Pan", "Window",
+                    "Step", "Mode", "Selected", "Additions", "AdditionMask", "ColorByGroup", "VesselnessFilter"]
+                    .map((name) => [name, uniform(name)])
+            );
+            const inPlaneSize = Math.max(width, height);
+            let activeJoin = null;
+            let activeContact = null;
+            const bridgeMarkers = byId("join-bridge");
+
+            function geometry() {
+                const sinYaw = Math.sin(view.yaw), cosYaw = Math.cos(view.yaw);
+                const sinPitch = Math.sin(view.pitch), cosPitch = Math.cos(view.pitch);
+                return {
+                    direction: [sinYaw * cosPitch, sinPitch, cosYaw * cosPitch],
+                    right: [cosYaw, 0, -sinYaw],
+                    up: [sinYaw * sinPitch, -cosPitch, cosYaw * sinPitch],
+                    halfSize: [width, height, slices * depth.valueAsNumber].map((value) => value / (2 * inPlaneSize)),
+                };
+            }
+
+            function project([slice, y, x], { right, up, halfSize }) {
+                const world = [x, y, slice].map((value, axis) => ((value + 0.5) * 2 / size[axis] - 1) * halfSize[axis]);
+                return [right, up].map((basis) => basis.reduce((sum, value, axis) => sum + value * world[axis], 0));
+            }
+
+            function screenPosition(coordinate, camera, scale, cssWidth, cssHeight) {
+                const [x, y] = project(coordinate, camera);
+                return [cssWidth / 2 + (x + view.panX) / (2 * scale), cssHeight / 2 - (y + view.panY) / (2 * scale)];
+            }
+
+            function placeJoinMarkers(camera, scale, cssWidth, cssHeight) {
+                if (!activeJoin) return;
+                const [a, b] = [activeJoin.a, activeJoin.b].map((coordinate) =>
+                    screenPosition(coordinate, camera, scale, cssWidth, cssHeight)
+                );
+                for (const [id, point] of [["join-a", a], ["join-b", b], ["join-line", a]]) {
+                    const element = byId(id);
+                    element.style.left = `${point[0]}px`;
+                    element.style.top = `${point[1]}px`;
+                }
+                const line = byId("join-line");
+                const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+                line.style.width = `${Math.hypot(dx, dy)}px`;
+                line.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
+                for (const [index, coordinate] of (activeJoin.bridge_voxels ?? []).entries()) {
+                    const [x, y] = screenPosition(coordinate, camera, scale, cssWidth, cssHeight);
+                    const dot = bridgeMarkers.children[index];
+                    dot.style.left = `${x}px`;
+                    dot.style.top = `${y}px`;
+                }
+            }
+
+            function placeContactMarkers(camera, scale, cssWidth, cssHeight) {
+                if (contactMarkers.hidden) return;
+                for (const [index, dot] of contactDots.entries()) {
+                    if (dot.hidden) continue;
+                    const [x, y] = screenPosition(boundaryContacts[index].coordinate_slice_y_x, camera, scale, cssWidth, cssHeight);
+                    dot.style.left = `${x}px`;
+                    dot.style.top = `${y}px`;
+                }
+            }
+
+            function draw(interactive) {
+                const cssWidth = canvas.clientWidth;
+                const cssHeight = canvas.clientHeight;
+                if (!cssWidth || !cssHeight || gl.isContextLost()) return;
+                const cap = interactive ? 420 : 1000;
+                const pixelRatio = Math.min(window.devicePixelRatio || 1, cap / Math.max(cssWidth, cssHeight));
+                canvas.width = Math.max(1, Math.round(cssWidth * pixelRatio));
+                canvas.height = Math.max(1, Math.round(cssHeight * pixelRatio));
+                gl.viewport(0, 0, canvas.width, canvas.height);
+
+                const camera = geometry();
+                const { direction, right, up, halfSize } = camera;
+                const scale = 0.59 / (view.zoom * Math.min(cssWidth, cssHeight));
+                const voxelsPerUnit = Math.max(...direction.map(
+                    (value, axis) => Math.abs(value) * size[axis] / (2 * halfSize[axis])
+                ));
+                gl.uniform3fv(uniforms.HalfSize, halfSize);
+                gl.uniform3fv(uniforms.Direction, direction);
+                gl.uniform3fv(uniforms.Right, right);
+                gl.uniform3fv(uniforms.Up, up);
+                gl.uniform2f(uniforms.Screen, canvas.width, canvas.height);
+                gl.uniform2f(uniforms.Span, scale * cssWidth, scale * cssHeight);
+                gl.uniform2f(uniforms.Pan, view.panX, view.panY);
+                gl.uniform2f(uniforms.Window, black.valueAsNumber / 100, white.valueAsNumber / 100);
+                gl.uniform1f(uniforms.Step, (interactive ? 1.6 : 0.65) / voxelsPerUnit);
+                gl.uniform1i(uniforms.Mode, Number(displayMode.value));
+                gl.uniform1ui(uniforms.Selected, Number(component.value));
+                const additionMode = hasAdditions ? Number(additions.value) : 0;
+                gl.uniform1i(uniforms.Additions, additionMode & 3);
+                gl.uniform1ui(uniforms.AdditionMask, additionMode >= 4 ? 2 : 1);
+                gl.uniform1i(uniforms.ColorByGroup, Number(colorBy.value));
+                gl.uniform1i(uniforms.VesselnessFilter, vesselness ? Number(vesselnessFilter.value) : 0);
+                gl.drawArrays(gl.TRIANGLES, 0, 3);
+                placeContactMarkers(camera, scale, cssWidth, cssHeight);
+                placeJoinMarkers(camera, scale, cssWidth, cssHeight);
+            }
+
+            let frame = 0;
+            let settle = 0;
+            function requestDraw(interactive = false) {
+                cancelAnimationFrame(frame);
+                clearTimeout(settle);
+                frame = requestAnimationFrame(() => draw(interactive));
+                if (interactive) settle = setTimeout(() => requestDraw(), 140);
+            }
+
+            function updateReadouts() {
+                byId("depth-value").textContent = depth.value + "×";
+                byId("black-value").textContent = black.value + "%";
+                byId("white-value").textContent = white.value + "%";
+                component.disabled = displayMode.value === "0" || metadata.components.length === 0;
+                additions.disabled = component.disabled;
+                colorBy.disabled = component.disabled;
+                vesselnessFilter.disabled = component.disabled;
+                black.disabled = white.disabled = displayMode.value === "2";
+                updateGroupScore();
+            }
+
+            function setAngle(yaw, pitch) {
+                Object.assign(view, { ...initialView, yaw, pitch });
+                requestDraw();
+            }
+
+            function rotate(dx, dy) {
+                view.yaw = (view.yaw - dx * 0.009) % (2 * Math.PI);
+                view.pitch = clamp(view.pitch + dy * 0.009, -Math.PI / 2, Math.PI / 2);
+            }
+
+            function zoom(factor) {
+                view.zoom = clamp(view.zoom * factor, 0.25, 6);
+            }
+
+            byId("axis-x").onclick = () => setAngle(Math.PI / 2, 0);
+            byId("axis-y").onclick = () => setAngle(0, Math.PI / 2);
+            byId("axis-slice").onclick = () => setAngle(0, 0);
+            byId("reset").onclick = () => setAngle(initialView.yaw, initialView.pitch);
+            for (const select of [displayMode, component, additions]) {
+                select.addEventListener("change", () => {
+                    updateReadouts();
+                    requestDraw();
+                });
+            }
+            colorBy.addEventListener("change", () => {
+                const groupMode = colorBy.value === "1";
+                const selected = Number(component.value);
+                setComponentOptions(groupMode, groupMode ? regionGroups.get(selected) : 0);
+                updateReadouts();
+                requestDraw();
+            });
+            vesselnessFilter.addEventListener("change", () => {
+                setComponentOptions(colorBy.value === "1", Number(component.value));
+                updateReadouts();
+                requestDraw();
+            });
+            contactSelection.addEventListener("change", () => {
+                const value = contactSelection.value;
+                activeContact = boundaryContacts?.[Number(value)] ?? null;
+                contactMarkers.hidden = value === "none";
+                byId("contact-details").hidden = !activeContact;
+                for (const [index, dot] of contactDots.entries()) {
+                    const selected = boundaryContacts[index] === activeContact;
+                    dot.hidden = !selected && value !== "all";
+                    dot.dataset.selected = selected;
+                }
+                if (activeContact) {
+                    const { group, voxels, coordinate_slice_y_x: coordinate } = activeContact;
+                    byId("contact-description").textContent =
+                        `Group #${group} · ${voxels.toLocaleString()} contact ${voxels === 1 ? "voxel" : "voxels"} · (${coordinate.join(", ")}) in (slice, y, x)`;
+                }
+                requestDraw();
+            });
+            byId("focus-contact").onclick = () => {
+                if (!activeContact) return;
+                const [x, y] = project(activeContact.coordinate_slice_y_x, geometry());
+                view.panX = -x;
+                view.panY = -y;
+                view.zoom = Math.max(view.zoom, 3);
+                if (displayMode.value === "0") displayMode.value = "1";
+                colorBy.value = "1";
+                if (vesselness) vesselnessFilter.value = "0";
+                setComponentOptions(true, activeContact.group);
+                updateReadouts();
+                requestDraw();
+            };
+            joinSelection.addEventListener("change", () => {
+                activeJoin = joinSelection.value === "" ? null : joins[Number(joinSelection.value)];
+                byId("join-details").hidden = byId("join-markers").hidden = !activeJoin;
+                bridgeMarkers.replaceChildren();
+                if (activeJoin) {
+                    byId("join-markers").dataset.accepted = activeJoin.status === "accepted";
+                    const group = activeJoin.status === "accepted" && activeJoin.group ? `Group #${activeJoin.group}. ` : "";
+                    byId("join-description").textContent = group + activeJoin.reason;
+                    byId("join-coordinates").textContent = `A (${activeJoin.a.join(", ")}) · B (${activeJoin.b.join(", ")}) in (slice, y, x)`;
+                    const bridgeCount = activeJoin.bridge_voxels?.length ?? 0;
+                    const bridgeDescription = byId("join-bridge-description");
+                    bridgeDescription.hidden = bridgeCount === 0;
+                    bridgeDescription.textContent = `${bridgeCount} bridge ${bridgeCount === 1 ? "voxel" : "voxels"} shown in magenta.`;
+                    for (let index = 0; index < bridgeCount; index++) {
+                        const dot = document.createElement("span");
+                        dot.className = "join-bridge-voxel";
+                        bridgeMarkers.append(dot);
+                    }
+                }
+                requestDraw();
+            });
+            byId("focus-join").onclick = () => {
+                if (!activeJoin) return;
+                const camera = geometry();
+                const [a, b] = [project(activeJoin.a, camera), project(activeJoin.b, camera)];
+                view.panX = -(a[0] + b[0]) / 2;
+                view.panY = -(a[1] + b[1]) / 2;
+                view.zoom = clamp(0.7 / Math.max(Math.hypot(a[0] - b[0], a[1] - b[1]), 0.12), 1, 6);
+                requestDraw();
+            };
+            for (const slider of [depth, black, white]) {
+                slider.addEventListener("input", () => {
+                    if (slider === black && black.valueAsNumber >= white.valueAsNumber) white.value = black.valueAsNumber + 1;
+                    if (slider === white && white.valueAsNumber <= black.valueAsNumber) black.value = white.valueAsNumber - 1;
+                    updateReadouts();
+                    requestDraw(true);
+                });
+            }
+
+            let drag = null;
+            canvas.addEventListener("pointerdown", (event) => {
+                if (!event.isPrimary || event.button !== 0) return;
+                drag = { x: event.clientX, y: event.clientY };
+                canvas.setPointerCapture(event.pointerId);
+            });
+            canvas.addEventListener("pointermove", (event) => {
+                if (!drag || !event.isPrimary) return;
+                const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+                drag = { x: event.clientX, y: event.clientY };
+                if (event.shiftKey) {
+                    const scale = 1.18 / (view.zoom * Math.min(canvas.clientWidth, canvas.clientHeight));
+                    view.panX += dx * scale;
+                    view.panY -= dy * scale;
+                } else {
+                    rotate(dx, dy);
+                }
+                requestDraw(true);
+            });
+            canvas.addEventListener("lostpointercapture", () => {
+                drag = null;
+                requestDraw();
+            });
+            canvas.addEventListener("wheel", (event) => {
+                event.preventDefault();
+                const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1);
+                zoom(Math.exp(-clamp(delta, -240, 240) * 0.002));
+                requestDraw(true);
+            }, { passive: false });
+            canvas.addEventListener("keydown", (event) => {
+                switch (event.key) {
+                    case "ArrowLeft": rotate(-12, 0); break;
+                    case "ArrowRight": rotate(12, 0); break;
+                    case "ArrowUp": rotate(0, -12); break;
+                    case "ArrowDown": rotate(0, 12); break;
+                    case "+": case "=": zoom(1.15); break;
+                    case "-": zoom(1 / 1.15); break;
+                    default: return;
+                }
+                event.preventDefault();
+                requestDraw(true);
+            });
+
+            updateReadouts();
+            draw(false);
+            status.hidden = true;
+            controls.disabled = false;
+            new ResizeObserver(() => requestDraw()).observe(canvas);
+        }
+
+        start().catch((error) => {
+            console.error(error);
+            showError(error.message || "The preview could not be loaded.");
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+.venv/
+.cache/
+__pycache__/
+/data/
+/docs/과제 설명.txt
+/outputs/
