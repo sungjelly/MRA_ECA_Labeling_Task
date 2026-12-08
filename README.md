@@ -50,6 +50,8 @@ The source tree tracks placeholders for the input and output directories. Scan d
 
 Place the TopBrain v1 MRA `labelsTr_topbrain_v1_mr` and `labelmap_jsons` folders under `data/atlas/TopBrain/`. The first command registers the final vessel groups using all 42 TopBrain foreground labels and exports the whole-component ECA mask and previews. The second uses the fitted poses to label artery components and shows the percentage of each component's voxels with more than three votes per artery family.
 
+The ECA export widens selected components by up to 26% of their nominal diameter on each axial slice. Every segmented component participates in the growth calculation. Shared claims stay empty, and the export blocks new contacts between distinct vessels. The binary mask includes the selected ECA components and their accepted additions.
+
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.labeling.label_eca_topbrain_direct --workers 3
 .\.venv\Scripts\python.exe -m scripts.labeling.label_topbrain_components --workers 3

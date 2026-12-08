@@ -5,12 +5,14 @@ from concurrent.futures import ProcessPoolExecutor
 import csv
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from shutil import rmtree
+from uuid import uuid4
 
 import nibabel as nib
 import numpy as np
 from scipy.spatial import cKDTree
 
+from scripts.labeling.component_widening import WIDENING_FRACTION, widen_components
 from scripts.labeling.register_topbrain_direct import (
     POSE_TOLERANCE, NativeGeometry, ReferenceGeometry, fit_reference, native_distance_grid,
 )
@@ -135,14 +137,27 @@ def export_components(case, groups, points, output, qc, votes, preview, input_di
     indices = tuple(points.T)
     point_groups = groups[indices]
     included, component, decisions = classify_components(points, point_groups, eca_votes, other_votes)
-    candidate = np.zeros(groups.shape, dtype=np.uint8)
-    candidate[indices] = included
+    _, representatives, component_ids = np.unique(
+        np.column_stack((point_groups, component)), axis=0, return_index=True, return_inverse=True,
+    )
+    component_labels = np.zeros(groups.shape, dtype=np.min_scalar_type(len(representatives)))
+    component_labels[indices] = component_ids + 1
+    eca_label = np.zeros(len(representatives) + 1, dtype=np.uint8)
+    eca_label[1:] = included[representatives]
+    candidate = eca_label[widen_components(component_labels)]
+    del component_labels
+
+    original_voxels = int(np.count_nonzero(included))
+    candidate_voxels = int(np.count_nonzero(candidate))
     selected_slices = points[included, 0]
     qc.update(label_unit="26-connected component within a native group", components=decisions,
-              vessel_voxels=len(points), candidate_voxels=int(included.sum()),
+              vessel_voxels=len(points), candidate_voxels=candidate_voxels,
               candidate_components=sum(row["selected"] for row in decisions),
               candidate_slice_range=[int(selected_slices.min()), int(selected_slices.max())] if selected_slices.size else None,
-              candidate_with_trunk_vote=int(np.count_nonzero(included & (trunk_votes > 0))))
+              candidate_with_trunk_vote=int(np.count_nonzero(included & (trunk_votes > 0))),
+              widening={"nominal_diameter_fraction": WIDENING_FRACTION,
+                        "selected_component_voxels": original_voxels,
+                        "added_eca_voxels": candidate_voxels - original_voxels})
     reference = None
     reference_path = input_dir / f"{case}_eca_mask.npy"
     if reference_path.is_file():
@@ -166,8 +181,9 @@ def export_components(case, groups, points, output, qc, votes, preview, input_di
                       for key in ("pixel_mm", "slice_mm")]
     volume = np.load(input_dir / f"{case}_input.npy", mmap_mode="r", allow_pickle=False)
     output.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".building-", dir=output) as temp:
-        staging = Path(temp)
+    staging = output / f".building-{uuid4().hex}"
+    staging.mkdir()
+    try:
         np.save(staging / f"{case}_eca_mask.npy", candidate, allow_pickle=False)
         np.savez_compressed(staging / "voxel_evidence.npz", native_zyx=points, group=point_groups,
                             component=component, covered=covered, eca_votes=eca_votes, trunk_votes=trunk_votes,
@@ -183,8 +199,11 @@ def export_components(case, groups, points, output, qc, votes, preview, input_di
                                    atlas_points_zyx=preview[0], atlas_point_codes=preview[1], mixed_mask=mixed_mask)
         for path in staging.iterdir():
             path.replace(output / path.name)
-    print(f"{case}: {qc['candidate_components']} ECA components, {qc['candidate_voxels']:,} voxels "
-          f"from {qc['selected_template_count']}/{qc['template_count']} references.", flush=True)
+    finally:
+        rmtree(staging)
+    print(f"{case}: {qc['candidate_components']} ECA components, {candidate_voxels:,} voxels after widening "
+          f"({candidate_voxels - original_voxels:,} added) from "
+          f"{qc['selected_template_count']}/{qc['template_count']} references.", flush=True)
 
 
 def save_case(case, results, groups, points, output, template_count, input_dir):
