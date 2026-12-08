@@ -17,7 +17,7 @@ from scripts.labeling.register_topbrain_direct import (
 from scripts.labeling.topbrain_common import (
     ATLAS_DIR, CASES, ECA_CODES, FIT_DIR, MAX_ECA_DISTANCE_MM, MAX_TEMPLATES, MIN_COMPONENT_SIZE,
     MIN_COMPONENT_SUPPORT, MIN_ECA_LEAD_MM, MIN_ECA_VOTES, MIN_SLICE_SUPPORT, MIN_SLICE_VOXELS,
-    MIN_SUPPORTED_SLICES, MIN_TEMPLATES, agreement, group_components, json_value,
+    MIN_SUPPORTED_SLICES, MIN_TEMPLATES, TRUNK_CODES, agreement, group_components, json_value,
     load_atlas_paths, read_template_labels,
 )
 from scripts.project_paths import DATA_DIR, OUTPUT_DIR
@@ -42,11 +42,15 @@ def pose_votes(image, reference, points, matrix, trees):
     # The NIfTI's empty margins do not provide annotation coverage.
     bottom, top = reference.points[:, 2].min(), reference.points[:, 2].max()
     covered &= (world[:, 2] >= bottom) & (world[:, 2] <= top)
+    eca_tree, other_tree, eca_codes = trees
     radius = MAX_ECA_DISTANCE_MM + MIN_ECA_LEAD_MM
-    eca_dist, other_dist = [tree.query(world, distance_upper_bound=radius)[0] for tree in trees]
+    eca_dist, nearest_eca = eca_tree.query(world, distance_upper_bound=radius)
+    other_dist, _ = other_tree.query(world, distance_upper_bound=radius)
     positive = covered & (eca_dist <= MAX_ECA_DISTANCE_MM) & (eca_dist + MIN_ECA_LEAD_MM <= other_dist)
+    trunk = np.zeros(len(points), dtype=bool)
+    trunk[positive] = np.isin(eca_codes[nearest_eca[positive]], TRUNK_CODES)
     negative = covered & (other_dist <= MAX_ECA_DISTANCE_MM) & (other_dist + MIN_ECA_LEAD_MM <= eca_dist)
-    return np.column_stack((positive, negative))
+    return np.column_stack((covered, positive, trunk, negative))
 
 
 def fit_template(path, cases):
@@ -54,7 +58,7 @@ def fit_template(path, cases):
     reference = ReferenceGeometry.from_labels(image, labels)
     del labels
     eca = np.isin(reference.codes, ECA_CODES)
-    trees = cKDTree(reference.points[eca]), cKDTree(reference.points[~eca])
+    trees = cKDTree(reference.points[eca]), cKDTree(reference.points[~eca]), reference.codes[eca]
     results = {}
     for case, native, points, grid in cases:
         fits = fit_reference(native, reference, native_grid=grid)
@@ -127,14 +131,18 @@ def classify_components(points, groups, eca_votes, other_votes):
 def export_components(case, groups, points, output, qc, votes, preview, input_dir):
     from scripts.viewers.render_direct_topbrain_eca import render_direct_topbrain_eca
 
-    eca_votes, other_votes = votes
+    covered, eca_votes, trunk_votes, other_votes = votes
     indices = tuple(points.T)
     point_groups = groups[indices]
     included, component, decisions = classify_components(points, point_groups, eca_votes, other_votes)
     candidate = np.zeros(groups.shape, dtype=np.uint8)
     candidate[indices] = included
+    selected_slices = points[included, 0]
     qc.update(label_unit="26-connected component within a native group", components=decisions,
-              candidate_voxels=int(included.sum()), candidate_components=sum(row["selected"] for row in decisions))
+              vessel_voxels=len(points), candidate_voxels=int(included.sum()),
+              candidate_components=sum(row["selected"] for row in decisions),
+              candidate_slice_range=[int(selected_slices.min()), int(selected_slices.max())] if selected_slices.size else None,
+              candidate_with_trunk_vote=int(np.count_nonzero(included & (trunk_votes > 0))))
     reference = None
     reference_path = input_dir / f"{case}_eca_mask.npy"
     if reference_path.is_file():
@@ -162,7 +170,8 @@ def export_components(case, groups, points, output, qc, votes, preview, input_di
         staging = Path(temp)
         np.save(staging / f"{case}_eca_mask.npy", candidate, allow_pickle=False)
         np.savez_compressed(staging / "voxel_evidence.npz", native_zyx=points, group=point_groups,
-                            component=component, eca_votes=eca_votes, other_votes=other_votes)
+                            component=component, covered=covered, eca_votes=eca_votes, trunk_votes=trunk_votes,
+                            other_votes=other_votes, selected=included)
         with (staging / "component_decisions.csv").open("w", encoding="utf-8", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=list(decisions[0]))
             writer.writeheader()

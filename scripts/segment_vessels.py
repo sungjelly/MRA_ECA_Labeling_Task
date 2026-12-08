@@ -25,7 +25,7 @@ from scripts.segmentation.branch_joins import (
 from scripts.segmentation.directional_growth import segment_directional_support
 from scripts.segmentation.endpoint_growth import extend_interior_branches
 from scripts.segmentation.fine_gap_evidence import FineGapEvidence
-from scripts.segmentation.hessian_vesselness import RAW_CURVATURE_SCALE, SCALES, candidate_vesselness
+from scripts.segmentation.hessian_vesselness import SCALES, candidate_vesselness, estimate_raw_curvature_scale
 from scripts.segmentation.normalization import (
     BACKGROUND_SIGMA, SAMPLE_SEED, SAMPLE_SIZE, calibration_indices, estimate_cutoffs,
     estimate_landmarks, measure_volumes, reference_coverage,
@@ -42,6 +42,7 @@ WALL_FILL_ROUNDS = 2
 GROUP_SCORE_CUTOFF = 0.50
 ENDPOINT_HESSIAN_THRESHOLD = 0.15
 FINAL_OUTPUT_DIR = OUTPUT_DIR / "final_vessel_segmentation"
+CASES = ("12869", "709850")
 
 
 @dataclass(frozen=True)
@@ -133,12 +134,14 @@ def describe_output(group_labels, subcomponents, initial_groups, contacts, endpo
     return regions, groups, mapped
 
 
-def segment_volume(raw: np.ndarray, raw_curvature_scale: float) -> VesselSegmentation:
+def segment_volume(raw: np.ndarray, raw_curvature_scale: float | None = None) -> VesselSegmentation:
     """Calibrate a raw scan and return its slice-anchored groups with branch continuations."""
     if (raw.ndim != 3 or not raw.size or raw.dtype.kind not in "fui"
             or not all(np.isfinite(plane).all() for plane in raw)):
         raise ValueError("Expected a nonempty, finite 3D NumPy scan in (slice, y, x) order.")
-    if not np.isfinite(raw_curvature_scale) or raw_curvature_scale <= 0:
+    if raw_curvature_scale is None:
+        raw_curvature_scale = estimate_raw_curvature_scale(raw)
+    elif not np.isfinite(raw_curvature_scale) or raw_curvature_scale <= 0:
         raise ValueError("The raw Hessian curvature scale must be finite and positive.")
 
     # Rebuild the calibration from the raw volume, using the original tissue band.
@@ -289,7 +292,7 @@ def run_case(case_id: str, input_dir: Path, output_dir: Path) -> None:
     raw_path = input_dir / f"{case_id}_input.npy"
     raw = np.load(raw_path, mmap_mode="r", allow_pickle=False)
     print(f"Segmenting case {case_id}", flush=True)
-    result = segment_volume(raw, RAW_CURVATURE_SCALE[case_id])
+    result = segment_volume(raw)
     report = {"case_id": case_id, **result.report, "reference_coverage": reference_coverage(raw_path, result.group_labels)}
     if report["reference_coverage"] is not None:
         added_coverage = reference_coverage(raw_path, result.endpoint_growth_mask)
@@ -326,13 +329,13 @@ def run_case(case_id: str, input_dir: Path, output_dir: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=RAW_CURVATURE_SCALE, action="append",
+    parser.add_argument("--case", choices=CASES, action="append",
                         help="Process a single case. Repeat to select both. Defaults to both.")
     parser.add_argument("--input-dir", type=Path, default=DATA_DIR, help="Directory containing the original *_input.npy scans.")
     parser.add_argument("--output-dir", type=Path, default=FINAL_OUTPUT_DIR,
                         help="Directory for per-case segmentation outputs.")
     args = parser.parse_args()
-    cases = list(dict.fromkeys(args.case or RAW_CURVATURE_SCALE))
+    cases = list(dict.fromkeys(args.case or CASES))
     for case_id in cases:
         raw_path = args.input_dir / f"{case_id}_input.npy"
         if not raw_path.is_file():

@@ -4,7 +4,7 @@ This project segments vessels in two time-of-flight MRA scans and uses direct To
 
 ## Run the segmentation
 
-Place `12869_input.npy` and `709850_input.npy` in `data/raw/`. Each scan must be a finite numeric NumPy array in `(slice, y, x)` order. The two case IDs select the calibrated Hessian curvature scales used in the final runs. If a matching binary `uint8` file named `12869_eca_mask.npy` is present, the run report also gives overlap with that reference.
+Place `12869_input.npy` and `709850_input.npy` in `data/raw/`. Each scan must be a finite numeric NumPy array in `(slice, y, x)` order. If a matching binary `uint8` file named `12869_eca_mask.npy` is present, the run report also gives overlap with that reference.
 
 From this project directory, set up the environment with Python 3.13 and run both cases.
 
@@ -41,8 +41,8 @@ Each case writes five files to `outputs/vessel segmentation/final_vessel_segment
 
 | Case | Final vessel groups | Final vessel voxels | Endpoint voxels added |
 | --- | ---: | ---: | ---: |
-| 12869 | 20 | 38,603 | 152 |
-| 709850 | 7 | 97,415 | 225 |
+| 12869 | 20 | 38,599 | 152 |
+| 709850 | 7 | 103,517 | 253 |
 
 The source tree tracks placeholders for the input and output directories. Scan data and generated results are local files, including the scan intensities embedded in the HTML viewer.
 

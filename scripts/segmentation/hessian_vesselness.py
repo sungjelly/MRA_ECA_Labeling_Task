@@ -9,12 +9,44 @@ from scripts.segmentation.normalization import Landmarks
 
 
 SCALES = ((0.60, 1.0, 1.0), (0.85, 1.4, 1.4), (1.35, 2.4, 2.4), (2.25, 4.0, 4.0), (3.4, 6.0, 6.0))
-RAW_CURVATURE_SCALE = {"12869": 0.00009, "709850": 4.5}
+CURVATURE_SIGMA_MULTIPLIER = 0.9
 BATCH_SIZE = 100_000
 
 
 AXIS_STEPS = np.eye(3, dtype=np.intp)
 HESSIAN_PAIRS = tuple(combinations_with_replacement(range(3), 2))
+
+
+def estimate_raw_curvature_scale(raw: np.ndarray) -> float:
+    """Estimate the curvature scale from the population spread of nonzero intensities."""
+    count = 0
+    reference = 0.0
+    mean = 0.0
+    squared_deviations = 0.0
+    for plane in raw:
+        values = plane[plane != 0].astype(np.float64, copy=False)
+        plane_count = values.size
+        if plane_count == 0:
+            continue
+        if count == 0:
+            reference = values[0]
+        values -= reference
+        plane_mean = float(values.mean())
+        values -= plane_mean
+
+        # Combine slice variances, including the differences between slice means.
+        combined_count = count + plane_count
+        mean_shift = plane_mean - mean
+        squared_deviations += float(np.dot(values, values)) + mean_shift**2 * count * plane_count / combined_count
+        mean += mean_shift * (plane_count / combined_count)
+        count = combined_count
+
+    if count == 0:
+        raise ValueError("Cannot estimate the Hessian curvature scale from an all-zero scan.")
+    curvature = CURVATURE_SIGMA_MULTIPLIER * np.sqrt(squared_deviations / count)
+    if not np.isfinite(curvature) or curvature <= 0:
+        raise ValueError("Nonzero scan intensities must have a finite, positive standard deviation.")
+    return float(curvature)
 
 
 def smoothed_hessian_input(volume: np.ndarray, scale: tuple, *, mode: str) -> np.ndarray:
