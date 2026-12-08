@@ -315,3 +315,24 @@ The supplied cases produced the following native voxel labels. The ICA and VA fa
 | --- | ---: | ---: | ---: | ---: |
 | 12869 | 11,641 | 4,041 | 0 | 22,921 |
 | 709850 | 17,335 | 11,487 | 4,112 | 64,481 |
+
+## TopBrain ECA candidate
+
+Extract the release's `labelsTr_topbrain_v1_mr` and `labelmap_jsons` folders into `data/atlas/TopBrain/`. The v1 MRA masks label bilateral ECA trunks, superficial temporal, maxillary, and middle meningeal arteries as codes 35–42. The CTA and TA36 versions assign other anatomy to some of these codes. [TopBrain Challenge Organizers, TopBrain Challenge Data Release v3](https://zenodo.org/records/21972006) · [V1 label map](https://topbrain2025.grand-challenge.org/data/) · [TopBrain annotation protocol](https://doi.org/10.64898/2026.05.28.26354312) · [TopCoW imaging cohort](https://doi.org/10.1056/AIdbp2500994)
+
+Place the supplied `709850_input.npy` in `data/raw/` and install `requirements.txt` in the Python 3.13 environment. Generate the final vessel groups if `outputs/vessel segmentation/final_vessel_segmentation/709850/709850_vessel_groups.npz` is absent, then run the transfer.
+
+```powershell
+& .\.venv\Scripts\python.exe -B -m scripts.segment_vessels --case 709850
+& .\.venv\Scripts\python.exe -B -m scripts.experiments.label_eca_topbrain --case 709850
+```
+
+The target run writes `709850_eca_mask.npy`, `709850_topbrain_eca_mip.html`, and `topbrain_qc.json` under `outputs/topbrain_eca/709850/`. To reproduce the optional 12869 coverage check, place `12869_input.npy` and `12869_eca_mask.npy` in `data/raw/` and run both commands with `--case 12869`, adding `--no-mip` to the transfer.
+
+The transfer fits each TopBrain reference to four reviewed ICA and VA group tracks and estimates spatial scale, in-plane rotation, handedness, and depth. Cross-sections held out from the pose fit screen its alignment. For 709850, the fit uses slices 40–79 because the lower slab aligned poorly. A reference contributes only within the fitted slab and its shared ICA and VA depth range. The example 12869 uses its full slab. [Registration code](scripts/experiments/register_topbrain.py)
+
+Each accepted reference votes for an existing vessel voxel when an ECA-family annotation is within 4 mm and at least 0.75 mm closer than any other annotated vessel. The candidate requires at least three votes, at least 30% of selected references, and more ECA than competing votes. The code excludes the four ICA and VA anchor groups and removes 26-connected fragments smaller than 20 voxels. The assignment targets branches as well as trunks. Occipital branches fall outside the TopBrain label set. [Transfer code](scripts/experiments/label_eca_topbrain.py)
+
+`outputs/topbrain_eca/<case>/` holds the native binary mask, per-voxel vote counts, group summary, registration QC, and the 709850 MIP. Fit errors measure landmark alignment. The 12869 example measures coverage of marked voxels. Mask overlaps in 709850 measure agreement between methods because the target has no supplied reference label.
+
+Ten of 25 references contributed to 709850. The candidate contains **10,116 voxels** in groups 4 and 6 across slices 40–79. All candidate voxels overlap the older distance-based mask. Eight of the ten fits reached a slice-spacing search bound. One previously reviewed STA-like contact in group 4 at slice 79 has no transferred label. On 12869, the transfer recovered **1,472 of 4,851** marked voxels, or **1,472 of 2,651** among the marks already in the vessel segmentation.
