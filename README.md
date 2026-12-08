@@ -281,3 +281,37 @@ Use the existing Python 3.13 environment from PowerShell at the workspace root. 
 ```
 
 `run_baseline.py` discovers `*_input.npy` volumes. Use `--case 12869` to process one scan, `--input-dir` to point to another dataset, and `--output-dir` to keep a comparison run separate. Each comparison case directory contains its own normalized volume. All exports use `(slice, y, x)` array order. Normalized arrays are `float32`. Label arrays use `0` for background. CSV bounding coordinates are inclusive.
+
+## UBA167 atlas comparison
+
+Extract `UBA167.nii.gz` to `data/atlas/UBA167/` and install `requirements.txt`. UBA167 supplies 16 cerebral artery probability maps in MNI space under an Attribution Non-Commercial Share Alike license. The channel order in the code follows Table 1 of the atlas paper and was checked against the release's probability maxima and left–right locations. [NITRC release](https://www.nitrc.org/frs/shownotes.php?release_id=3390) · [Atlas paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC5306162/#Tab1)
+
+Run the comparison from the workspace root after generating the final vessel groups. It discovers `*_vessel_groups.npz` archives containing a three-dimensional `group_labels` array. Use `--case 709850` to select one scan or `--atlas`, `--segmentation-dir`, and `--output-dir` to select different locations. [Entry point](scripts/experiments/compare_atlas_eca.py)
+
+```powershell
+& .\.venv\Scripts\python.exe -B -m scripts.experiments.compare_atlas_eca
+```
+
+**Registration.** The fit uses representative points from connected vessel cross-sections in the binary segmentation and a single atlas field formed by taking the maximum across all 16 channels. It searches over scale, axial rotation, translation, crop depth, and both left–right orientations. The score compares the native points with the atlas and the atlas points inside the crop with the native vessels. Every third occupied slice is reserved to check the forward match. The same search applies to both cases and uses no vessel identities or reviewed contacts. Both directions must pass minimum scores before a fit can support labels. `--pose-score-tolerance` adjusts how close other passing fits must score to enter consensus. These scores help compare fits and have no calibrated anatomical interpretation. [Registration code](scripts/experiments/register_vessel_atlas.py)
+
+**Artery labels.** The script samples each channel at the segmented voxels after registration. The atlas covers bilateral ICA, VA, PCA, proximal and distal MCA, proximal ACA, and PCoA, plus the basilar artery and distal ACA. A label needs a winning probability at or above the `--cutoff` (default `0.05`) with a margin over its runner-up. Weak local evidence can support a short extension within a connected component. Voxels with insufficient evidence receive `Unknown / off-atlas`. Close channel scores or disagreement between plausible poses can produce `Ambiguous`. The vessel table reports a component-level label only where one class has sufficiently consistent support. [Labeling code](scripts/experiments/atlas_vessel_labels.py)
+
+Each case has a directory under `outputs/atlas_vessel_labels/` with four files.
+
+| File | Contents |
+| --- | --- |
+| `<case>_artery_labels.npy` | Native `uint8` labels in `(slice, y, x)` order. `0` is background, `1`–`16` follow atlas channel order, `17` is ambiguous, `18` is unknown, and `19`–`25` are artery families with unresolved side. |
+| `groups.csv` | One row per connected component of each input group, with the dominant class, direct and inferred counts, and support for a component-level label. |
+| `atlas_voxel_evidence.npz` | Native and MNI coordinates, all 16 sampled probabilities, direct and final labels, and pose disagreement for segmented voxels. |
+| `registration_qc.json` | Transform hypotheses, retained poses, fit scores on held-out slices, channel support counts, and the label lookup. |
+
+The provided arrays lack scanner orientation and spacing. The geometry-only fit assumes an axial stack ordered inferior to superior with anterior at the top. Use `--pixel-size-range`, `--slice-spacing-range`, and `--superior-z-range` to supply bounds in millimeters, and use `--handedness` only with verified patient orientation. Without known handedness, the outputs use artery-family labels for bilateral channels. If companion T1 and matching acquisition geometry become available, register the T1 to MNI and compose its registration with the MRA-to-T1 alignment. If the composed transform is affine, pass it with `--case <id> --transform <file.json>` as a 4×4 JSON matrix mapping native `(slice, y, x)` coordinates to MNI `(x, y, z)` millimeters. The atlas authors used tissue maps derived from structural MRI for normalization. [Atlas normalization method](https://pmc.ncbi.nlm.nih.gov/articles/PMC5306162/)
+
+ECA lies outside the atlas label set. An `Unknown / off-atlas` voxel may be ECA, an uncovered portion of another artery, or a segmentation artifact. Identification of ECA requires separate evidence. The inferior crops can also fall outside the coverage of many of the 16 maps.
+
+The supplied cases produced the following native voxel labels. The ICA and VA families have unresolved laterality. A retrospective comparison of the dominant atlas family with the existing reviewed contacts agreed on four groups per case. The reviewed contacts were used only for this check. One connected component in 12869 met the whole-component labeling criteria. The 709850 outputs label supported portions of vessels, and the slice-spacing estimate reached the lower search bound.
+
+| Case | ICA | VA | Ambiguous | Unknown / off-atlas |
+| --- | ---: | ---: | ---: | ---: |
+| 12869 | 11,641 | 4,041 | 0 | 22,921 |
+| 709850 | 17,335 | 11,487 | 4,112 | 64,481 |
