@@ -1,4 +1,4 @@
-"""Segment slice-anchored vessels and extend their interior branches."""
+"""Generate the final vessel segmentation from raw TOF MRA scans."""
 
 import argparse
 import csv
@@ -38,18 +38,10 @@ from scripts.viewers.make_segmentation_viewer import write_segmentation_viewer
 SEED_SCORE = 0.60
 GROWTH_SCORE = 0.30
 GROWTH_CONTRAST_PERCENTILE = 85
-RELAXED_GROWTH_SCORE = 0.10
-RELAXED_GROWTH_CONTRAST_PERCENTILE = 75
-RELAXED_SEED_CONTRAST_PERCENTILE = 95
-RELAXED_INTENSITY_OFFSET_SIGMA = 0.5
 WALL_FILL_ROUNDS = 2
 GROUP_SCORE_CUTOFF = 0.50
 ENDPOINT_HESSIAN_THRESHOLD = 0.15
 FINAL_OUTPUT_DIR = OUTPUT_DIR / "final_vessel_segmentation"
-BOUNDARY_OUTPUT_DIR = OUTPUT_DIR / "boundary_connected_vessel_segmentation"
-CONTROL_OUTPUT_DIR = OUTPUT_DIR / "boundary_connected_vessel_segmentation_control"
-RELAXED_GROWTH_OUTPUT_DIR = OUTPUT_DIR / "boundary_connected_vessel_segmentation_relaxed_growth"
-DEFAULT_FINE_GAP_REPAIR = True
 
 
 @dataclass(frozen=True)
@@ -57,9 +49,9 @@ class VesselSegmentation:
     group_labels: np.ndarray
     subcomponents: np.ndarray
     bridge_mask: np.ndarray
+    endpoint_growth_mask: np.ndarray
     report: dict
     review: dict
-    endpoint_growth_mask: np.ndarray | None = None
 
 
 def realize_endpoint_joins(group_labels, subcomponents, accepted_joins):
@@ -103,7 +95,7 @@ def measure_groups(group_labels, subcomponents, scores, axes_at):
     return groups
 
 
-def describe_output(group_labels, subcomponents, initial_groups, contacts, endpoint_mask=None):
+def describe_output(group_labels, subcomponents, initial_groups, contacts, endpoint_mask):
     """Record each displayed subcomponent and its final group assignment."""
     foreground = group_labels != 0
     section_values = subcomponents[foreground]
@@ -125,8 +117,7 @@ def describe_output(group_labels, subcomponents, initial_groups, contacts, endpo
     groups = []
     mapped = {}
     initial_values = initial_groups[foreground]
-    if endpoint_mask is not None:
-        initial_values[endpoint_mask[foreground]] = 0
+    initial_values[endpoint_mask[foreground]] = 0
     for group in np.unique(final_values).tolist():
         member = final_values == group
         source_ids = [int(i) for i in np.unique(initial_values[member]) if i]
@@ -142,11 +133,7 @@ def describe_output(group_labels, subcomponents, initial_groups, contacts, endpo
     return regions, groups, mapped
 
 
-def segment_volume(
-    raw: np.ndarray, raw_curvature_scale: float, *,
-    fine_gap_repair: bool = DEFAULT_FINE_GAP_REPAIR, relaxed_growth: bool = False,
-    endpoint_growth: bool = True,
-) -> VesselSegmentation:
+def segment_volume(raw: np.ndarray, raw_curvature_scale: float) -> VesselSegmentation:
     """Calibrate a raw scan and return its slice-anchored groups with branch continuations."""
     if (raw.ndim != 3 or not raw.size or raw.dtype.kind not in "fui"
             or not all(np.isfinite(plane).all() for plane in raw)):
@@ -162,34 +149,18 @@ def segment_volume(
     tissue = (sample != 0) & (np.abs(sample - landmarks.tissue) <= landmarks.tissue_sigma)
     tissue_contrast = contrast.flat[indices[tissue]]
     cutoffs = estimate_cutoffs(landmarks, tissue_contrast)
-    seed_score, growth_score = SEED_SCORE, GROWTH_SCORE
-    seed_raw, seed_normalized = cutoffs.seed_intensity_raw, cutoffs.seed_intensity_normalized
-    seed_contrast = cutoffs.seed_contrast
-    growth_raw = landmarks.tissue
-    growth_percentile = GROWTH_CONTRAST_PERCENTILE
-    if relaxed_growth:
-        seed_score, growth_score = None, RELAXED_GROWTH_SCORE
-        intensity_offset = RELAXED_INTENSITY_OFFSET_SIGMA * landmarks.tissue_sigma
-        seed_raw -= intensity_offset
-        seed_normalized = float(landmarks.normalize(seed_raw))
-        growth_raw -= intensity_offset
-        seed_contrast = float(np.percentile(tissue_contrast, RELAXED_SEED_CONTRAST_PERCENTILE))
-        growth_percentile = RELAXED_GROWTH_CONTRAST_PERCENTILE
-    growth_contrast = float(np.percentile(tissue_contrast, growth_percentile))
-    seed_candidates = (normalized >= seed_normalized) & (contrast >= seed_contrast)
-    eligible = (raw >= growth_raw) & (contrast >= growth_contrast)
+    growth_contrast = float(np.percentile(tissue_contrast, GROWTH_CONTRAST_PERCENTILE))
+    seed_candidates = (normalized >= cutoffs.seed_intensity_normalized) & (contrast >= cutoffs.seed_contrast)
+    eligible = (raw >= landmarks.tissue) & (contrast >= growth_contrast)
     del normalized, contrast
 
     scores = candidate_vesselness(raw, eligible, landmarks, raw_curvature_scale, scales=SCALES)
-    support = eligible & (scores >= growth_score)
-    seeds = seed_candidates & (support if seed_score is None else scores >= seed_score)
+    support = eligible & (scores >= GROWTH_SCORE)
+    seeds = seed_candidates & (scores >= SEED_SCORE)
     if np.any(seeds & ~support):
         raise ValueError("Some high-confidence seed voxels fall outside the growth support.")
-    if relaxed_growth:
-        eligible_count = int(np.count_nonzero(eligible))
-        print(f"  Relaxed gates admitted {eligible_count:,} candidates, {support.sum():,} growth voxels, "
-              f"and {seeds.sum():,} seeds", flush=True)
 
+    # Form direction-aligned groups and bridge short gaps before measuring group widths.
     directions = segment_directional_support(
         raw, scores, support, seeds, landmarks, scales=SCALES,
         raw_curvature_scale=raw_curvature_scale, wall_steps=WALL_FILL_ROUNDS,
@@ -200,26 +171,21 @@ def segment_volume(
         repaired.group_labels, repaired.subcomponents, directions.accepted_joins,
     )
 
-    if relaxed_growth:
-        print(f"  Measuring widths for {np.count_nonzero(repaired.group_labels):,} directional and bridge voxels",
-              flush=True)
     groups = measure_groups(repaired.group_labels, repaired.subcomponents, scores, axes_at)
     passing_ids = [row["id"] for row in groups if row["passed"]]
     passing_labels = np.where(np.isin(repaired.group_labels, passing_ids), repaired.group_labels, 0)
     eligible &= (repaired.group_labels == 0) | (passing_labels != 0)
 
-    fine_evidence = None
-    local_gap_evidence = None
-    if fine_gap_repair:
-        fine_evidence = FineGapEvidence(
-            raw, landmarks, raw_curvature_scale, indices[tissue], contrast_percentile=GROWTH_CONTRAST_PERCENTILE,
-        )
+    fine_evidence = FineGapEvidence(
+        raw, landmarks, raw_curvature_scale, indices[tissue], contrast_percentile=GROWTH_CONTRAST_PERCENTILE,
+    )
 
-        def local_gap_evidence(box):
-            fine_scores, fine_eligible = fine_evidence(box)
-            allowed = (repaired.group_labels[box] == 0) | (passing_labels[box] != 0)
-            return fine_scores, fine_eligible & allowed
+    def local_gap_evidence(box):
+        fine_scores, fine_eligible = fine_evidence(box)
+        allowed = (repaired.group_labels[box] == 0) | (passing_labels[box] != 0)
+        return fine_scores, fine_eligible & allowed
 
+    # Anchor groups at the outer slices and allow finer scoring for unresolved gaps.
     anchored = anchor_vessels(
         passing_labels, directions.coords, directions.axes, directions.confidence, scores, eligible,
         fine_gap_evidence=local_gap_evidence,
@@ -254,14 +220,11 @@ def segment_volume(
     del scores, eligible, support, seeds, seed_candidates, passing_labels
     del directions, repaired, axes_at, local_gap_evidence
 
-    endpoint_mask = None
-    final_contacts = anchored.contacts
-    if endpoint_growth:
-        endpoint_mask, endpoint_report = extend_interior_branches(
-            raw, final_labels, landmarks, raw_curvature_scale,
-            minimum_score=ENDPOINT_HESSIAN_THRESHOLD, subcomponents=subcomponents,
-        )
-        final_contacts = boundary_contacts(final_labels)
+    endpoint_mask, endpoint_report = extend_interior_branches(
+        raw, final_labels, landmarks, raw_curvature_scale,
+        minimum_score=ENDPOINT_HESSIAN_THRESHOLD, subcomponents=subcomponents,
+    )
+    final_contacts = boundary_contacts(final_labels)
     regions, final_groups, groups_to_final = describe_output(
         final_labels, subcomponents, initial_groups, final_contacts, endpoint_mask,
     )
@@ -269,10 +232,20 @@ def segment_volume(
     report = {
         "shape_slice_y_x": list(raw.shape), "wall_steps": WALL_FILL_ROUNDS,
         "normalization_landmarks": asdict(landmarks), "contrast_gaussian_sigma": BACKGROUND_SIGMA,
-        "seed": {"intensity_raw": seed_raw, "intensity_normalized": seed_normalized,
-                 "contrast": seed_contrast, "hessian_score": seed_score, "voxels": seed_voxels},
-        "growth": {"intensity_raw": growth_raw, "contrast_percentile": growth_percentile,
-                   "contrast": growth_contrast, "hessian_score": growth_score, "voxels": support_voxels},
+        "seed": {
+            "intensity_raw": cutoffs.seed_intensity_raw,
+            "intensity_normalized": cutoffs.seed_intensity_normalized,
+            "contrast": cutoffs.seed_contrast,
+            "hessian_score": SEED_SCORE,
+            "voxels": seed_voxels,
+        },
+        "growth": {
+            "intensity_raw": landmarks.tissue,
+            "contrast_percentile": GROWTH_CONTRAST_PERCENTILE,
+            "contrast": growth_contrast,
+            "hessian_score": GROWTH_SCORE,
+            "voxels": support_voxels,
+        },
         "hessian_scales_slice_y_x": SCALES, "raw_curvature_scale": raw_curvature_scale,
         "directional_voxels": int(np.count_nonzero(initial_groups)),
         "group_score_cutoff": GROUP_SCORE_CUTOFF, "groups": groups,
@@ -292,55 +265,45 @@ def segment_volume(
             "attachments": anchored.attachments,
             "unattached": anchored.rejected,
             "source_group_to_final": groups_to_final,
+            "fine_gap_repair": {"evidence": fine_evidence.settings, "join": FINE_GAP_SETTINGS},
         },
         "final_groups": final_groups,
         "final_group_count": len(final_groups),
         "final_voxels": int(np.count_nonzero(final_labels)),
         "bridge_voxels": int(np.count_nonzero(bridge_mask)),
+        "endpoint_growth": endpoint_report,
+        "final_boundary_contacts": final_contacts,
     }
-    if relaxed_growth:
-        report["seed"]["contrast_percentile"] = RELAXED_SEED_CONTRAST_PERCENTILE
-        report["seed"]["requires_growth_support"] = True
-        report["growth"]["eligible_voxels"] = eligible_count
-        report["intensity_cutoff_reduction_tissue_sigma"] = RELAXED_INTENSITY_OFFSET_SIGMA
-    if fine_evidence is not None:
-        report["boundary_anchoring"]["fine_gap_repair"] = {
-            "evidence": fine_evidence.settings,
-            "join": FINE_GAP_SETTINGS,
-        }
-    if endpoint_growth:
-        report["endpoint_growth"] = endpoint_report
-        report["final_boundary_contacts"] = final_contacts
     review = {"subcomponents": regions, "joins": joins, "boundary_contacts": final_contacts}
-    return VesselSegmentation(final_labels, subcomponents, bridge_mask, report, review, endpoint_mask)
+    return VesselSegmentation(
+        group_labels=final_labels,
+        subcomponents=subcomponents,
+        bridge_mask=bridge_mask,
+        endpoint_growth_mask=endpoint_mask,
+        report=report,
+        review=review,
+    )
 
 
-def run_case(
-    case_id: str, input_dir: Path, output_dir: Path, *,
-    fine_gap_repair: bool = DEFAULT_FINE_GAP_REPAIR, relaxed_growth: bool = False,
-    endpoint_growth: bool = True,
-) -> None:
+def run_case(case_id: str, input_dir: Path, output_dir: Path) -> None:
     raw_path = input_dir / f"{case_id}_input.npy"
     raw = np.load(raw_path, mmap_mode="r", allow_pickle=False)
-    repair = " with fine-scale gap repair" if fine_gap_repair else ""
-    growth = " and relaxed growth gates" if relaxed_growth else ""
-    print(f"Segmenting {case_id} with {WALL_FILL_ROUNDS} wall-fill rounds and slice boundary review{repair}{growth}",
-          flush=True)
-    result = segment_volume(raw, RAW_CURVATURE_SCALE[case_id], fine_gap_repair=fine_gap_repair,
-                            relaxed_growth=relaxed_growth, endpoint_growth=endpoint_growth)
+    print(f"Segmenting case {case_id}", flush=True)
+    result = segment_volume(raw, RAW_CURVATURE_SCALE[case_id])
     report = {"case_id": case_id, **result.report, "reference_coverage": reference_coverage(raw_path, result.group_labels)}
-    label_arrays = {"group_labels": result.group_labels}
-    if result.endpoint_growth_mask is not None:
-        label_arrays["endpoint_growth_mask"] = result.endpoint_growth_mask
-        if report["reference_coverage"] is not None:
-            added_coverage = reference_coverage(raw_path, result.endpoint_growth_mask)
-            report["endpoint_growth"]["added_reference_voxels"] = added_coverage["covered_reference_voxels"]
+    if report["reference_coverage"] is not None:
+        added_coverage = reference_coverage(raw_path, result.endpoint_growth_mask)
+        report["endpoint_growth"]["added_reference_voxels"] = added_coverage["covered_reference_voxels"]
 
     output_dir.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".building-", dir=output_dir) as scratch:
         staging = Path(scratch)
         np.save(staging / f"{case_id}_vessel_mask.npy", (result.group_labels != 0).astype(np.uint8), allow_pickle=False)
-        np.savez_compressed(staging / f"{case_id}_vessel_groups.npz", **label_arrays)
+        np.savez_compressed(
+            staging / f"{case_id}_vessel_groups.npz",
+            group_labels=result.group_labels,
+            endpoint_growth_mask=result.endpoint_growth_mask,
+        )
         write_segmentation_viewer(staging / f"{case_id}_vessels_3d.html", case_id, raw, result.subcomponents,
                                   extension_mask=result.bridge_mask, direction_review=result.review,
                                   endpoint_growth_mask=result.endpoint_growth_mask)
@@ -363,31 +326,19 @@ def run_case(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=RAW_CURVATURE_SCALE, action="append", help="Select a sample. Defaults to both.")
+    parser.add_argument("--case", choices=RAW_CURVATURE_SCALE, action="append",
+                        help="Process a single case. Repeat to select both. Defaults to both.")
     parser.add_argument("--input-dir", type=Path, default=DATA_DIR, help="Directory containing the original *_input.npy scans.")
-    parser.add_argument("--output-dir", type=Path, help="Save to this directory instead of the default for the selected run.")
-    parser.add_argument("--fine-gap-repair", action=argparse.BooleanOptionalAction, default=DEFAULT_FINE_GAP_REPAIR,
-                        help="Use fine-scale boundary gap repair (enabled by default). Disabling it saves a control run.")
-    parser.add_argument("--relaxed-growth", action="store_true",
-                        help="Run the 0.10 Hessian growth experiment with relaxed intensity and contrast gates.")
-    parser.add_argument("--endpoint-growth", action=argparse.BooleanOptionalAction,
-                        help="Extend interior vessel tips (enabled by default for the standard run).")
+    parser.add_argument("--output-dir", type=Path, default=FINAL_OUTPUT_DIR,
+                        help="Directory for per-case segmentation outputs.")
     args = parser.parse_args()
-    endpoint_growth = args.endpoint_growth
-    if endpoint_growth is None:
-        endpoint_growth = args.fine_gap_repair and not args.relaxed_growth
-    output_dir = args.output_dir
-    if output_dir is None:
-        if args.relaxed_growth:
-            output_dir = RELAXED_GROWTH_OUTPUT_DIR
-        elif not args.fine_gap_repair:
-            output_dir = CONTROL_OUTPUT_DIR
-        else:
-            output_dir = FINAL_OUTPUT_DIR if endpoint_growth else BOUNDARY_OUTPUT_DIR
-    for case_id in dict.fromkeys(args.case or RAW_CURVATURE_SCALE):
-        run_case(case_id, args.input_dir, output_dir / case_id,
-                 fine_gap_repair=args.fine_gap_repair, relaxed_growth=args.relaxed_growth,
-                 endpoint_growth=endpoint_growth)
+    cases = list(dict.fromkeys(args.case or RAW_CURVATURE_SCALE))
+    for case_id in cases:
+        raw_path = args.input_dir / f"{case_id}_input.npy"
+        if not raw_path.is_file():
+            parser.error(f"Missing input scan: {raw_path}")
+    for case_id in cases:
+        run_case(case_id, args.input_dir, args.output_dir / case_id)
 
 
 if __name__ == "__main__":

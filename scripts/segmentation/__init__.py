@@ -1,1 +1,1 @@
-"""Numerical stages shared by the final vessel pipeline and experiments."""
+"""Numerical stages of the final vessel segmentation."""

@@ -1,1 +1,1 @@
-"""MRA vessel segmentation and analysis tools."""
+"""MRA vessel segmentation and review tools."""

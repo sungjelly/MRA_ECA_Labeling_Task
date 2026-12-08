@@ -9,10 +9,20 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 
-from scripts.viewers.make_3d_previews import encode_volume
-
-
 TEMPLATE = Path(__file__).with_name("templates") / "segmentation_viewer.html"
+
+
+def _encode_volume(volume: np.ndarray, low: float, high: float) -> str:
+    """Store the complete volume as display intensities in array order."""
+    compressed = io.BytesIO()
+    scale = 255 / (high - low)
+    with gzip.GzipFile(fileobj=compressed, mode="wb", compresslevel=6, mtime=0) as stream:
+        for plane in volume:
+            if not np.isfinite(plane).all():
+                raise ValueError("The MRA volume contains non-finite intensities.")
+            clipped = np.clip(plane, low, high)
+            stream.write(np.rint((clipped - low) * scale).astype(np.uint8).tobytes())
+    return base64.b64encode(compressed.getbuffer()).decode("ascii")
 
 
 def write_segmentation_viewer(
@@ -21,10 +31,8 @@ def write_segmentation_viewer(
     volume: np.ndarray,
     labels: np.ndarray,
     *,
-    display_window: tuple[float, float] | None = None,
     extension_mask: np.ndarray | None = None,
     endpoint_growth_mask: np.ndarray | None = None,
-    growth_comparison: dict | None = None,
     direction_review: dict | None = None,
 ) -> None:
     """Embed windowed intensities, lossless labels, and optional group review data."""
@@ -61,15 +69,12 @@ def write_segmentation_viewer(
                 stream.write(packed.tobytes())
         extension_data = base64.b64encode(compressed_extension.getbuffer()).decode("ascii")
 
-    if display_window is None:
-        low, high = map(float, np.percentile(volume, (0.5, 99.99)))
-        if low == high:
-            low, high = float(volume.min()), float(volume.max())
-        if low == high:
-            low -= max(abs(low) * 0.01, 1.0) if low > 0 else 0.0
-            high += max(abs(high) * 0.01, 1.0) if high <= 0 else 0.0
-    else:
-        low, high = map(float, display_window)
+    low, high = map(float, np.percentile(volume, (0.5, 99.99)))
+    if low == high:
+        low, high = float(volume.min()), float(volume.max())
+    if low == high:
+        low -= max(abs(low) * 0.01, 1.0) if low > 0 else 0.0
+        high += max(abs(high) * 0.01, 1.0) if high <= 0 else 0.0
     if not (np.isfinite(low) and np.isfinite(high) and low < high):
         raise ValueError("The viewer requires a finite, increasing display window.")
 
@@ -91,8 +96,6 @@ def write_segmentation_viewer(
     }
     if endpoint_growth_count:
         metadata["endpointGrowthCount"] = endpoint_growth_count
-    if growth_comparison is not None:
-        metadata["growthComparison"] = growth_comparison
     if direction_review is not None:
         regions = direction_review.get("subcomponents", [])
         if sorted(region["id"] for region in regions) != ids.tolist():
@@ -110,30 +113,9 @@ def write_segmentation_viewer(
                     raise ValueError("A boundary contact must be on its designated first or last slice.")
                 if contact["group"] != group_by_id.get(int(labels[tuple(point)])) or contact["voxels"] < 1:
                     raise ValueError("A boundary contact must identify a labeled vessel group and a nonempty patch.")
-        vesselness = direction_review.get("group_vesselness")
-        if vesselness is not None:
-            cutoff = vesselness["cutoff"]
-            if not np.isfinite(cutoff) or not 0 <= cutoff <= 1:
-                raise ValueError("The group vesselness cutoff must be between zero and one.")
-            voxel_counts = dict(zip(ids.tolist(), counts.tolist(), strict=True))
-            group_counts = {}
-            for region in regions:
-                group = region["group"]
-                group_counts[group] = group_counts.get(group, 0) + voxel_counts[region["id"]]
-            scored_groups = vesselness["groups"]
-            if sorted(row["id"] for row in scored_groups) != sorted(group_counts):
-                raise ValueError("Group vesselness must provide one score for every group.")
-            for row in scored_groups:
-                score = row["score"]
-                if not np.isfinite(score) or not 0 <= score <= 1:
-                    raise ValueError("Group vesselness scores must be between zero and one.")
-                if type(row["passed"]) is not bool or row["passed"] != (score >= cutoff):
-                    raise ValueError("Group pass status must match its vesselness score and cutoff.")
-                if row["voxels"] != group_counts[row["id"]]:
-                    raise ValueError("Group vesselness voxel counts must match the group labels.")
         metadata["directionReview"] = direction_review
     payloads = {
-        "@@VOLUME_DATA@@": encode_volume(volume, low, high),
+        "@@VOLUME_DATA@@": _encode_volume(volume, low, high),
         "@@LABEL_DATA@@": base64.b64encode(compressed_labels.getbuffer()).decode("ascii"),
         "@@EXTENSION_DATA@@": extension_data,
         "@@METADATA@@": json.dumps(metadata, separators=(",", ":")).replace("<", "\\u003c"),

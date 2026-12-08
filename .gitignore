@@ -1,6 +1,11 @@
 .venv/
-.cache/
 __pycache__/
-/data/
-/docs/과제 설명.txt
-/outputs/
+
+/data/**
+!/data/raw/
+!/data/raw/.gitkeep
+
+/outputs/**
+!/outputs/vessel segmentation/
+!/outputs/vessel segmentation/final_vessel_segmentation/
+!/outputs/vessel segmentation/final_vessel_segmentation/.gitkeep
